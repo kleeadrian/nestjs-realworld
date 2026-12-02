@@ -1,6 +1,6 @@
 # Conduit API
 
-A TypeScript [RealWorld](https://github.com/gothinkster/realworld) blogging API built with NestJS, Fastify, Prisma, and SQLite. It supports users, profiles, follows, articles, favorites, comments, and tags.
+A TypeScript [RealWorld](https://github.com/gothinkster/realworld) blogging API built with NestJS, Express, Prisma, and SQLite. It supports users, profiles, follows, articles, favorites, comments, and tags.
 
 ## Requirements
 
@@ -105,7 +105,7 @@ npm run test:cov
 Tests need no local `.env`, running server, shared account, or development database. Each integration suite creates a unique `.test-db-*` directory under the root, initializes its own SQLite database, injects a random JWT secret, and removes only its own directory after closing the application. Tests clear only that isolated database between cases.
 
 - Unit tests: `src/**/*.spec.ts`.
-- API integration tests: `test/**/*.e2e-spec.ts`, using the same application factory, Fastify adapter, guards, global validation, Swagger setup, and error filter as production.
+- API integration tests: `test/**/*.e2e-spec.ts`, using the same application factory, Express adapter, body parsing, guards, global validation, Swagger setup, and error filter as production.
 - Collection only: `npm test -- --listTests`.
 - Coverage: `coverage/`, enforcing 70% statements/lines/functions and 60% branches across handwritten source, including uncovered files. Generated Prisma code is excluded.
 - Test duration reports: `reports/junit.xml`. CI retains this report and coverage artifacts.
@@ -113,7 +113,8 @@ Tests need no local `.env`, running server, shared account, or development datab
 
 ## Architecture and conventions
 
-- `src/main.ts` starts the server; `src/app.ts` creates the shared Fastify/Nest application.
+- `src/main.ts` starts the server; `src/app.ts` creates the shared Express/Nest application.
+- `src/http/` holds request body parsing, the supported content type guard, and Express adjustments that keep the API's HTTP behavior unchanged.
 - `src/config/environment.ts` validates configuration. JWT signing and verification share the same secret validation.
 - `src/app.module.ts` imports feature modules and global configuration/database providers.
 - `src/{articles,profiles,tags,user,users,auth}/` contain controllers, services, DTOs, and guards. `users` handles registration/login; `user` handles the authenticated user's profile.

@@ -2,7 +2,7 @@
 
 ## Stack and boundaries
 
-This is one deployable TypeScript/NestJS API at the repository root. It uses Fastify, Prisma 7 with the better-sqlite3 adapter, SQLite, Passport JWT/local authentication, and Argon2. It does **not** use Express, TypeORM, PostgreSQL, sessions, Docker, or a seed script.
+This is one deployable TypeScript/NestJS API at the repository root. It uses Express 5 (through `@nestjs/platform-express`), Prisma 7 with the better-sqlite3 adapter, SQLite, Passport JWT/local authentication, and Argon2. It does **not** use Fastify, TypeORM, PostgreSQL, sessions, Docker, or a seed script.
 
 Use Node 24 LTS (`nvm use`) and `npm ci`. Dependencies are locked by `package-lock.json`; update it whenever package declarations change. Do not hand-edit generated files or make broad upgrades as part of unrelated changes.
 
@@ -44,6 +44,7 @@ Use README's complete API QA snippet after launching the app. It exercises publi
 - Type HTTP requests with `AuthenticatedRequest` or `GuestRequest`; do not add `any` to silence strict errors. DTO definite-assignment assertions represent framework-populated fields, not optional fields.
 - Keep authorization guards and `Token` authentication semantics intact. Test both authorized and denied paths when changing behavior.
 - `src/app.ts` is the application factory shared by startup and API tests. Put global HTTP configuration there so tests exercise the real configuration.
+- `src/http/` reads and parses request bodies, rejects unsupported content types, and adjusts Express defaults so HTTP behavior stays as pinned by `test/api.e2e-spec.ts` (body limits, error shapes, CORS preflights, routing). Change it only together with those tests.
 - Edit `prisma/schema.prisma` for model changes, regenerate the client, and test against a disposable database. Do not edit or commit `src/generated/prisma`, SQLite files, coverage, reports, secrets, or `dist`.
 - Keep README commands, environment requirements, and these instructions consistent with implementation. CI executes the validation commands above; manually verify documented API interactions when changing startup/auth/routes.
 
