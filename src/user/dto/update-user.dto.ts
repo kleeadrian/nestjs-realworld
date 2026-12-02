@@ -19,5 +19,5 @@ export class UpdateUserDTO {
 
 export class UpdateUserRequest {
   @ApiProperty()
-  user: UpdateUserDTO;
+  user!: UpdateUserDTO;
 }

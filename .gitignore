@@ -28,6 +28,15 @@ lerna-debug.log*
 *.sublime-workspace
 
 .env
+.env.*
+!.env.example
+/.vscode
+/reports
+/.test-db-*
+*.tsbuildinfo
 *.db
+*.db-journal
+*.db-shm
+*.db-wal
 
 /src/generated/prisma

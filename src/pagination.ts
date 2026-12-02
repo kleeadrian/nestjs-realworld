@@ -20,7 +20,7 @@ export class PagedQuery {
 }
 
 export class PagedResponse<T> {
-  items: T[];
+  items!: T[];
 
-  total: number;
+  total!: number;
 }

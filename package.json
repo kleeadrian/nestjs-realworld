@@ -1,28 +1,33 @@
 {
   "name": "nestjs-realworld-example-app",
   "version": "1.0.0",
-  "description": "",
+  "description": "RealWorld Conduit API built with NestJS, Express, Prisma, and SQLite",
   "author": "",
   "private": true,
   "license": "MIT",
   "scripts": {
     "build": "nest build",
-    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\" \"*.{json,mjs,md}\" \".github/**/*.{md,yml,yaml}\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\" \"*.{json,mjs,md}\" \".github/**/*.{md,yml,yaml}\"",
     "start": "nest start",
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
-    "lint": "eslint \"{src,apps,libs,test}/**/*.ts\"",
-    "setup": "prisma generate && prisma db push"
+    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\"",
+    "typecheck": "tsc --noEmit --incremental false",
+    "setup": "prisma generate && prisma db push",
+    "test": "jest --testPathPatterns=src/",
+    "test:e2e": "jest --testPathPatterns=test/",
+    "test:cov": "jest --coverage",
+    "prepare": "husky"
   },
   "dependencies": {
-    "@fastify/static": "^9.0.0",
     "@nestjs/common": "^11.1.16",
     "@nestjs/config": "^4.0.3",
     "@nestjs/core": "^11.1.16",
     "@nestjs/jwt": "^11.0.2",
     "@nestjs/passport": "^11.0.5",
-    "@nestjs/platform-fastify": "^11.1.16",
+    "@nestjs/platform-express": "11.1.17",
     "@nestjs/swagger": "^11.2.6",
     "@prisma/adapter-better-sqlite3": "^7.5.0",
     "@prisma/client": "^7.5.0",
@@ -32,7 +37,7 @@
     "class-transformer": "^0.5.1",
     "class-validator": "~0.14.4",
     "dotenv": "^17.3.1",
-    "fastify": "^5.8.2",
+    "express": "5.2.1",
     "lodash": "^4.17.23",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
@@ -47,6 +52,7 @@
     "@nestjs/cli": "^11.0.16",
     "@nestjs/schematics": "^11.0.9",
     "@nestjs/testing": "^11.1.16",
+    "@types/express": "^5.0.6",
     "@types/jest": "^30.0.0",
     "@types/node": "^25.5.0",
     "@types/passport-jwt": "^4.0.1",
@@ -58,7 +64,10 @@
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-prettier": "^5.5.5",
     "globals": "^17.4.0",
+    "husky": "^9.1.7",
     "jest": "^30.3.0",
+    "jest-junit": "^17.0.0",
+    "lint-staged": "^17.6.3",
     "prettier": "^3.8.1",
     "supertest": "^7.2.2",
     "ts-jest": "^29.4.6",
@@ -76,22 +85,62 @@
       "json",
       "ts"
     ],
-    "rootDir": "src",
-    "testRegex": ".*\\.spec\\.ts$",
+    "rootDir": ".",
+    "testMatch": [
+      "<rootDir>/src/**/*.spec.ts",
+      "<rootDir>/test/**/*.e2e-spec.ts"
+    ],
     "transform": {
-      "^.+\\.(t|j)s$": "ts-jest"
+      "^.+\\.ts$": [
+        "ts-jest",
+        {
+          "tsconfig": "tsconfig.json"
+        }
+      ]
     },
     "collectCoverageFrom": [
-      "**/*.(t|j)s"
+      "src/**/*.ts",
+      "!src/generated/**",
+      "!src/**/*.spec.ts"
     ],
-    "coveragePathIgnorePatterns": [
-      "/generated/prisma/"
+    "coverageDirectory": "coverage",
+    "coverageReporters": [
+      "text",
+      "lcov",
+      "json-summary"
     ],
-    "coverageDirectory": "../coverage",
+    "coverageThreshold": {
+      "global": {
+        "statements": 70,
+        "branches": 60,
+        "functions": 70,
+        "lines": 70
+      }
+    },
     "testEnvironment": "node",
-    "testTimeout": 10000
+    "testTimeout": 15000,
+    "maxWorkers": 2,
+    "reporters": [
+      "default",
+      [
+        "jest-junit",
+        {
+          "outputDirectory": "reports",
+          "outputName": "junit.xml"
+        }
+      ]
+    ]
   },
-  "prisma": {
-    "seed": "ts-node prisma/seed.ts"
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "lint-staged": {
+    "*.{ts,mjs,cjs}": [
+      "prettier --write",
+      "eslint"
+    ],
+    "*.{json,md,yml,yaml}": [
+      "prettier --write"
+    ]
   }
 }

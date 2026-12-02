@@ -1,4 +1,8 @@
 import {
+  AuthenticatedRequest,
+  GuestRequest,
+} from '../auth/authenticated-request';
+import {
   Controller,
   Delete,
   Get,
@@ -39,7 +43,7 @@ export class ProfilesController {
   @ApiResponse({ type: ProfileResponse })
   async get(
     @Param('username') username: string,
-    @Request() req,
+    @Request() req: GuestRequest,
   ): Promise<ProfileResponse> {
     return { profile: await this.profilesService.get(username, req.user) };
   }
@@ -60,7 +64,7 @@ export class ProfilesController {
   @ApiResponse({ type: ProfileResponse })
   async follow(
     @Param('username') username: string,
-    @Request() req,
+    @Request() req: AuthenticatedRequest,
   ): Promise<ProfileResponse> {
     return {
       profile: await this.profilesService.follow(username, true, req.user),
@@ -82,7 +86,7 @@ export class ProfilesController {
   @ApiResponse({ type: ProfileResponse })
   async unfollow(
     @Param('username') username: string,
-    @Request() req,
+    @Request() req: AuthenticatedRequest,
   ): Promise<ProfileResponse> {
     return {
       profile: await this.profilesService.follow(username, false, req.user),

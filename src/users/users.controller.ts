@@ -1,3 +1,4 @@
+import { AuthenticatedRequest } from '../auth/authenticated-request';
 import {
   Body,
   Controller,
@@ -57,7 +58,7 @@ export class UsersController {
   @UseGuards(LocalAuthGuard)
   async login(
     @Body() command: LoginUserRequest,
-    @Request() req,
+    @Request() req: AuthenticatedRequest,
   ): Promise<UserResponse> {
     return { user: await this.authService.getUserWithToken(req.user) };
   }

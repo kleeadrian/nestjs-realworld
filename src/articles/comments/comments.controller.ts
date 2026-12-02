@@ -1,4 +1,8 @@
 import {
+  AuthenticatedRequest,
+  GuestRequest,
+} from '../../auth/authenticated-request';
+import {
   Body,
   Controller,
   Delete,
@@ -46,7 +50,7 @@ export class CommentsController {
   @ApiResponse({ type: MultipleCommentsResponse })
   async get(
     @Param('slug') slug: string,
-    @Request() req,
+    @Request() req: GuestRequest,
   ): Promise<MultipleCommentsResponse> {
     return { comments: await this.commentsService.list(slug, req.user) };
   }
@@ -72,7 +76,7 @@ export class CommentsController {
   async create(
     @Param('slug') slug: string,
     @Body() command: NewCommentRequest,
-    @Request() req,
+    @Request() req: AuthenticatedRequest,
   ): Promise<SingleCommentResponse> {
     return {
       comment: await this.commentsService.create(
@@ -102,7 +106,7 @@ export class CommentsController {
   async delete(
     @Param('slug') slug: string,
     @Param('commentId', ParseIntPipe) commentId: number,
-    @Request() req,
+    @Request() req: AuthenticatedRequest,
   ) {
     return {
       comment: await this.commentsService.delete(slug, commentId, req.user),

@@ -5,19 +5,19 @@ export class NewUserDTO {
   @ApiProperty()
   @IsNotEmpty()
   @IsEmail()
-  public email: string;
+  public email!: string;
 
   @ApiProperty()
   @IsNotEmpty()
-  public username: string;
+  public username!: string;
 
   @ApiProperty()
   @IsNotEmpty()
   @MinLength(8)
-  public password: string;
+  public password!: string;
 }
 
 export class NewUserRequest {
   @ApiProperty()
-  user: NewUserDTO;
+  user!: NewUserDTO;
 }

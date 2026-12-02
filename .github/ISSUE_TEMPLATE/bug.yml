@@ -1,0 +1,24 @@
+name: Bug report
+description: Report a reproducible API or development-workflow bug.
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Include expected and actual behavior. Do not include secrets or personal data.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Include minimal requests or commands, status codes, and sanitized output.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node/npm version, commit, and whether a fresh isolated database reproduces it.
+    validations:
+      required: true
