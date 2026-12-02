@@ -1,7 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
+import {
+  IncomingHttpHeaders,
+  OutgoingHttpHeaders,
+  Server,
+  request as httpRequest,
+} from 'node:http';
+import { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import * as request from 'supertest';
 import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -13,8 +21,15 @@ import {
 import { SingleCommentResponse } from '../src/articles/comments/dto/comment.dto';
 import { ProfileResponse } from '../src/profiles/dto/profile.dto';
 
+type RawResponse = {
+  status: number;
+  headers: IncomingHttpHeaders;
+  text: string;
+};
+
 describe('Conduit API with isolated SQLite', () => {
   let app: NestFastifyApplication;
+  let server: Server;
   let prisma: PrismaService;
   let directory: string;
   let sequence = 0;
@@ -31,30 +46,115 @@ describe('Conduit API with isolated SQLite', () => {
     body: 'Test the real API',
     tagList: ['testing', 'agents'],
   };
+  const api = () => request(server);
+  const json = <T>(response: { body: unknown }) => response.body as T;
+
+  function raw(
+    method: string,
+    path: string,
+    requestHeaders: OutgoingHttpHeaders = {},
+    payload?: string,
+    { holdLastByte = false } = {},
+  ): Promise<RawResponse> {
+    const { port } = server.address() as AddressInfo;
+    return new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port,
+          method,
+          path,
+          headers: requestHeaders,
+          agent: false,
+        },
+        (res) => {
+          let text = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk: string) => (text += chunk));
+          res.on('end', () =>
+            resolve({
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              text,
+            }),
+          );
+        },
+      );
+      req.on('error', reject);
+      if (
+        payload === undefined &&
+        requestHeaders['content-length'] === undefined &&
+        requestHeaders['transfer-encoding'] === undefined
+      ) {
+        // Node adds Content-Length: 0 to bodyless POST/PUT unless both framing
+        // headers are removed; these cases must reach the server with neither.
+        req.removeHeader('content-length');
+        req.removeHeader('transfer-encoding');
+      }
+      if (payload === undefined) {
+        req.end();
+      } else if (holdLastByte) {
+        // Servers reject an oversized body as soon as the limit is crossed and
+        // close the socket. Sending the final byte only after the rest has been
+        // flushed lets the response arrive instead of a connection reset.
+        req.write(payload.slice(0, -1), () =>
+          setTimeout(() => req.end(payload.slice(-1)), 50),
+        );
+      } else {
+        req.end(payload);
+      }
+    });
+  }
+
+  function expectErrorBody(
+    response: { status: number; body: unknown },
+    statusCode: number,
+    error?: string,
+  ) {
+    expect(response.status).toBe(statusCode);
+    const body = response.body as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual(
+      error === undefined
+        ? ['message', 'statusCode']
+        : ['error', 'message', 'statusCode'],
+    );
+    expect(body.statusCode).toBe(statusCode);
+    expect(body.message).toBeDefined();
+    if (error !== undefined) expect(body.error).toBe(error);
+  }
+
+  const expectRawError = (
+    response: RawResponse,
+    statusCode: number,
+    error?: string,
+  ) => {
+    expect(response.headers['content-type']).toMatch(/^application\/json/);
+    expectErrorBody(
+      { status: response.status, body: JSON.parse(response.text) as unknown },
+      statusCode,
+      error,
+    );
+  };
 
   async function register(): Promise<Session> {
     const username = `reader-${sequence++}`;
     const email = `${username}@example.test`;
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/users',
-      payload: { user: { username, email, password: 'password123' } },
-    });
-    expect(response.statusCode).toBe(200);
-    const { user } = response.json<UserResponse>();
+    const response = await api()
+      .post('/api/users')
+      .send({ user: { username, email, password: 'password123' } });
+    expect(response.status).toBe(200);
+    const { user } = json<UserResponse>(response);
     expect(user).not.toHaveProperty('password');
     return user;
   }
 
-  async function createArticle(user: Session) {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/articles',
-      headers: headers(user),
-      payload: { article: articleInput },
-    });
-    expect(response.statusCode).toBe(200);
-    return response.json<SingleArticleResponse>().article;
+  async function createArticle(user: Session, input = articleInput) {
+    const response = await api()
+      .post('/api/articles')
+      .set(headers(user))
+      .send({ article: input });
+    expect(response.status).toBe(200);
+    return json<SingleArticleResponse>(response).article;
   }
 
   beforeAll(async () => {
@@ -71,6 +171,10 @@ describe('Conduit API with isolated SQLite', () => {
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
     prisma = app.get(PrismaService);
+    server = app.getHttpServer() as Server;
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
   }, 30000);
 
   beforeEach(async () => {
@@ -87,6 +191,9 @@ describe('Conduit API with isolated SQLite', () => {
 
   afterAll(async () => {
     try {
+      if (server?.listening) {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
       await app?.close();
     } finally {
       if (directory) rmSync(directory, { recursive: true, force: true });
@@ -98,30 +205,27 @@ describe('Conduit API with isolated SQLite', () => {
   });
 
   it('serves public tags, Swagger UI and generated OpenAPI', async () => {
-    const response = await app.inject('/api/tags');
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ tags: [] });
-    expect((await app.inject('/api')).statusCode).toBe(200);
-    const schema = await app.inject('/api-json');
-    expect(schema.statusCode).toBe(200);
-    expect(schema.json<{ openapi: string }>().openapi).toMatch(/^3\./);
+    const response = await api().get('/api/tags');
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ tags: [] });
+    expect((await api().get('/api')).status).toBe(200);
+    const schema = await api().get('/api-json');
+    expect(schema.status).toBe(200);
+    expect(json<{ openapi: string }>(schema).openapi).toMatch(/^3\./);
   });
 
   it('registers, logs in, and resolves a signed token', async () => {
     const user = await register();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/users/login',
-      payload: { user: { email: user.email, password: 'password123' } },
-    });
-    expect(login.statusCode).toBe(200);
-    const token = login.json<UserResponse>().user.token;
-    const response = await app.inject({
-      url: '/api/user',
-      headers: { authorization: `Token ${token}` },
-    });
-    expect(response.statusCode).toBe(200);
-    expect(response.json<UserResponse>().user.email).toBe(user.email);
+    const login = await api()
+      .post('/api/users/login')
+      .send({ user: { email: user.email, password: 'password123' } });
+    expect(login.status).toBe(200);
+    const token = json<UserResponse>(login).user.token;
+    const response = await api()
+      .get('/api/user')
+      .set({ authorization: `Token ${token}` });
+    expect(response.status).toBe(200);
+    expect(json<UserResponse>(response).user.email).toBe(user.email);
     expect(
       await prisma.user.findUniqueOrThrow({ where: { email: user.email } }),
     ).not.toHaveProperty('password', 'password123');
@@ -129,18 +233,14 @@ describe('Conduit API with isolated SQLite', () => {
 
   it('rejects incorrect login, missing/invalid/expired tokens and wrong schemes', async () => {
     const user = await register();
-    const login = await app.inject({
-      method: 'POST',
-      url: '/api/users/login',
-      payload: { user: { email: user.email, password: 'wrong-password' } },
-    });
-    expect(login.statusCode).toBe(401);
-    const unknown = await app.inject({
-      method: 'POST',
-      url: '/api/users/login',
-      payload: { user: { email: 'unknown@example.test', password: 'wrong' } },
-    });
-    expect(unknown.statusCode).toBe(401);
+    const login = await api()
+      .post('/api/users/login')
+      .send({ user: { email: user.email, password: 'wrong-password' } });
+    expect(login.status).toBe(401);
+    const unknown = await api()
+      .post('/api/users/login')
+      .send({ user: { email: 'unknown@example.test', password: 'wrong' } });
+    expect(unknown.status).toBe(401);
     const jwt = new JwtService({ secret });
     for (const authorization of [
       undefined,
@@ -150,78 +250,60 @@ describe('Conduit API with isolated SQLite', () => {
       `Token ${jwt.sign({ sub: 1 }, { expiresIn: -1 })}`,
       `Token ${new JwtService({ secret: 'other-secret' }).sign({ sub: 1 })}`,
     ]) {
-      const response = await app.inject({
-        url: '/api/user',
-        headers: authorization ? { authorization } : {},
-      });
-      expect(response.statusCode).toBe(401);
+      const response = await api()
+        .get('/api/user')
+        .set(authorization ? { authorization } : {});
+      expect(response.status).toBe(401);
     }
     expect(
-      (
-        await app.inject({
-          method: 'POST',
-          url: '/api/articles',
-          payload: { article: articleInput },
-        })
-      ).statusCode,
+      (await api().post('/api/articles').send({ article: articleInput }))
+        .status,
     ).toBe(401);
     expect(
-      (
-        await app.inject({
-          url: '/api/articles',
-          headers: { authorization: 'Token invalid' },
-        })
-      ).statusCode,
+      (await api().get('/api/articles').set({ authorization: 'Token invalid' }))
+        .status,
     ).toBe(200);
   });
 
   it('rejects duplicate emails and updates public user information', async () => {
     const user = await register();
     const other = await register();
-    const duplicate = await app.inject({
-      method: 'POST',
-      url: '/api/users',
-      payload: {
+    const duplicate = await api()
+      .post('/api/users')
+      .send({
         user: {
           username: 'duplicate',
           email: user.email,
           password: 'password123',
         },
-      },
-    });
-    expect(duplicate.statusCode).toBe(400);
-    const conflict = await app.inject({
-      method: 'PUT',
-      url: '/api/user',
-      headers: headers(user),
-      payload: { user: { email: other.email } },
-    });
-    expect(conflict.statusCode).toBe(400);
-    const updated = await app.inject({
-      method: 'PUT',
-      url: '/api/user',
-      headers: headers(user),
-      payload: {
+      });
+    expect(duplicate.status).toBe(400);
+    const conflict = await api()
+      .put('/api/user')
+      .set(headers(user))
+      .send({ user: { email: other.email } });
+    expect(conflict.status).toBe(400);
+    const updated = await api()
+      .put('/api/user')
+      .set(headers(user))
+      .send({
         user: {
           username: 'updated',
           bio: 'A reader',
           image: 'https://example.test/avatar.png',
         },
-      },
-    });
-    expect(updated.statusCode).toBe(200);
-    expect(updated.json<UserResponse>().user).toMatchObject({
+      });
+    expect(updated.status).toBe(200);
+    expect(json<UserResponse>(updated).user).toMatchObject({
       username: 'updated',
       bio: 'A reader',
     });
-    const unchanged = await app.inject({
-      method: 'PUT',
-      url: '/api/user',
-      headers: headers(user),
-      payload: { user: {} },
-    });
-    expect(unchanged.statusCode).toBe(200);
-    expect(unchanged.json<UserResponse>().user.image).toBe(
+    const unchanged = await api()
+      .put('/api/user')
+      .set(headers(user))
+      .send({ user: {} });
+    expect(unchanged.status).toBe(200);
+    expect(json<UserResponse>(unchanged).user.image).toBe(
       'https://example.test/avatar.png',
     );
   });
@@ -230,45 +312,41 @@ describe('Conduit API with isolated SQLite', () => {
     const author = await register();
     const article = await createArticle(author);
     expect(article.tagList).toEqual(['agents', 'testing']);
-    const tags = await app.inject('/api/tags');
-    expect(tags.json()).toEqual({ tags: ['agents', 'testing'] });
-    const get = await app.inject(`/api/articles/${article.slug}`);
-    expect(get.statusCode).toBe(200);
-    expect(get.json<SingleArticleResponse>().article.author.following).toBe(
+    const tags = await api().get('/api/tags');
+    expect(tags.body).toEqual({ tags: ['agents', 'testing'] });
+    const get = await api().get(`/api/articles/${article.slug}`);
+    expect(get.status).toBe(200);
+    expect(json<SingleArticleResponse>(get).article.author.following).toBe(
       false,
     );
-    const list = await app.inject(
+    const list = await api().get(
       `/api/articles?author=${author.username}&tag=agents&limit=1&offset=0`,
     );
-    expect(list.statusCode).toBe(200);
-    expect(list.json<MultipleArticlesResponse>().articlesCount).toBe(1);
-    expect(list.json<MultipleArticlesResponse>().articles).toHaveLength(1);
-    const empty = await app.inject('/api/articles?tag=missing');
-    expect(empty.json<MultipleArticlesResponse>().articlesCount).toBe(0);
-    const update = await app.inject({
-      method: 'PUT',
-      url: `/api/articles/${article.slug}`,
-      headers: headers(author),
-      payload: {
+    expect(list.status).toBe(200);
+    expect(json<MultipleArticlesResponse>(list).articlesCount).toBe(1);
+    expect(json<MultipleArticlesResponse>(list).articles).toHaveLength(1);
+    const empty = await api().get('/api/articles?tag=missing');
+    expect(json<MultipleArticlesResponse>(empty).articlesCount).toBe(0);
+    const update = await api()
+      .put(`/api/articles/${article.slug}`)
+      .set(headers(author))
+      .send({
         article: {
           title: 'Revised title',
           description: 'Revised description',
           body: 'Revised body',
         },
-      },
-    });
-    expect(update.statusCode).toBe(200);
-    expect(update.json<SingleArticleResponse>().article.body).toBe(
+      });
+    expect(update.status).toBe(200);
+    expect(json<SingleArticleResponse>(update).article.body).toBe(
       'Revised body',
     );
-    const unchanged = await app.inject({
-      method: 'PUT',
-      url: `/api/articles/${article.slug}`,
-      headers: headers(author),
-      payload: { article: {} },
-    });
-    expect(unchanged.statusCode).toBe(200);
-    expect(unchanged.json<SingleArticleResponse>().article.title).toBe(
+    const unchanged = await api()
+      .put(`/api/articles/${article.slug}`)
+      .set(headers(author))
+      .send({ article: {} });
+    expect(unchanged.status).toBe(200);
+    expect(json<SingleArticleResponse>(unchanged).article.title).toBe(
       'Revised title',
     );
   });
@@ -277,37 +355,29 @@ describe('Conduit API with isolated SQLite', () => {
     const author = await register();
     const other = await register();
     const article = await createArticle(author);
-    const duplicate = await app.inject({
-      method: 'POST',
-      url: '/api/articles',
-      headers: headers(author),
-      payload: { article: articleInput },
-    });
-    expect(duplicate.statusCode).toBe(400);
+    const duplicate = await api()
+      .post('/api/articles')
+      .set(headers(author))
+      .send({ article: articleInput });
+    expect(duplicate.status).toBe(400);
     for (const method of ['PUT', 'DELETE'] as const) {
-      const response = await app.inject({
-        method,
-        url: `/api/articles/${article.slug}`,
-        headers: headers(other),
-        ...(method === 'PUT'
-          ? { payload: { article: { body: 'unauthorized' } } }
-          : {}),
-      });
-      expect(response.statusCode).toBe(400);
+      const response =
+        method === 'PUT'
+          ? await api()
+              .put(`/api/articles/${article.slug}`)
+              .set(headers(other))
+              .send({ article: { body: 'unauthorized' } })
+          : await api()
+              .delete(`/api/articles/${article.slug}`)
+              .set(headers(other));
+      expect(response.status).toBe(400);
     }
-    expect((await app.inject('/api/articles/missing')).statusCode).toBe(404);
+    expect((await api().get('/api/articles/missing')).status).toBe(404);
     expect(
-      (
-        await app.inject({
-          method: 'DELETE',
-          url: `/api/articles/${article.slug}`,
-          headers: headers(author),
-        })
-      ).statusCode,
+      (await api().delete(`/api/articles/${article.slug}`).set(headers(author)))
+        .status,
     ).toBe(200);
-    expect((await app.inject(`/api/articles/${article.slug}`)).statusCode).toBe(
-      404,
-    );
+    expect((await api().get(`/api/articles/${article.slug}`)).status).toBe(404);
   });
 
   it('makes favorites idempotent and filters by the favoriting user', async () => {
@@ -315,30 +385,25 @@ describe('Conduit API with isolated SQLite', () => {
     const reader = await register();
     const article = await createArticle(author);
     for (let i = 0; i < 2; i++) {
-      const response = await app.inject({
-        method: 'POST',
-        url: `/api/articles/${article.slug}/favorite`,
-        headers: headers(reader),
-      });
-      expect(response.statusCode).toBe(200);
-      expect(response.json<SingleArticleResponse>().article).toMatchObject({
+      const response = await api()
+        .post(`/api/articles/${article.slug}/favorite`)
+        .set(headers(reader));
+      expect(response.status).toBe(200);
+      expect(json<SingleArticleResponse>(response).article).toMatchObject({
         favorited: true,
         favoritesCount: 1,
       });
     }
-    const list = await app.inject({
-      url: `/api/articles?favorited=${reader.username}`,
-      headers: headers(reader),
-    });
-    expect(list.json<MultipleArticlesResponse>().articlesCount).toBe(1);
+    const list = await api()
+      .get(`/api/articles?favorited=${reader.username}`)
+      .set(headers(reader));
+    expect(json<MultipleArticlesResponse>(list).articlesCount).toBe(1);
     for (let i = 0; i < 2; i++) {
-      const response = await app.inject({
-        method: 'DELETE',
-        url: `/api/articles/${article.slug}/favorite`,
-        headers: headers(reader),
-      });
-      expect(response.statusCode).toBe(200);
-      expect(response.json<SingleArticleResponse>().article).toMatchObject({
+      const response = await api()
+        .delete(`/api/articles/${article.slug}/favorite`)
+        .set(headers(reader));
+      expect(response.status).toBe(200);
+      expect(json<SingleArticleResponse>(response).article).toMatchObject({
         favorited: false,
         favoritesCount: 0,
       });
@@ -349,48 +414,37 @@ describe('Conduit API with isolated SQLite', () => {
     const author = await register();
     const reader = await register();
     await createArticle(author);
-    const profile = await app.inject(`/api/profiles/${author.username}`);
-    expect(profile.json<ProfileResponse>().profile.following).toBe(false);
-    const initialFeed = await app.inject({
-      url: '/api/articles/feed',
-      headers: headers(reader),
-    });
-    expect(initialFeed.json<MultipleArticlesResponse>().articlesCount).toBe(0);
+    const profile = await api().get(`/api/profiles/${author.username}`);
+    expect(json<ProfileResponse>(profile).profile.following).toBe(false);
+    const initialFeed = await api()
+      .get('/api/articles/feed')
+      .set(headers(reader));
+    expect(json<MultipleArticlesResponse>(initialFeed).articlesCount).toBe(0);
     for (let i = 0; i < 2; i++) {
-      const follow = await app.inject({
-        method: 'POST',
-        url: `/api/profiles/${author.username}/follow`,
-        headers: headers(reader),
-      });
-      expect(follow.statusCode).toBe(200);
-      expect(follow.json<ProfileResponse>().profile.following).toBe(true);
+      const follow = await api()
+        .post(`/api/profiles/${author.username}/follow`)
+        .set(headers(reader));
+      expect(follow.status).toBe(200);
+      expect(json<ProfileResponse>(follow).profile.following).toBe(true);
     }
-    const feed = await app.inject({
-      url: '/api/articles/feed',
-      headers: headers(reader),
-    });
-    expect(feed.json<MultipleArticlesResponse>().articlesCount).toBe(1);
-    const self = await app.inject({
-      method: 'POST',
-      url: `/api/profiles/${reader.username}/follow`,
-      headers: headers(reader),
-    });
-    expect(self.statusCode).toBe(400);
+    const feed = await api().get('/api/articles/feed').set(headers(reader));
+    expect(json<MultipleArticlesResponse>(feed).articlesCount).toBe(1);
+    const self = await api()
+      .post(`/api/profiles/${reader.username}/follow`)
+      .set(headers(reader));
+    expect(self.status).toBe(400);
     for (let i = 0; i < 2; i++) {
-      const unfollow = await app.inject({
-        method: 'DELETE',
-        url: `/api/profiles/${author.username}/follow`,
-        headers: headers(reader),
-      });
-      expect(unfollow.statusCode).toBe(200);
-      expect(unfollow.json<ProfileResponse>().profile.following).toBe(false);
+      const unfollow = await api()
+        .delete(`/api/profiles/${author.username}/follow`)
+        .set(headers(reader));
+      expect(unfollow.status).toBe(200);
+      expect(json<ProfileResponse>(unfollow).profile.following).toBe(false);
     }
-    const finalFeed = await app.inject({
-      url: '/api/articles/feed',
-      headers: headers(reader),
-    });
-    expect(finalFeed.json<MultipleArticlesResponse>().articlesCount).toBe(0);
-    expect((await app.inject('/api/profiles/missing')).statusCode).toBe(404);
+    const finalFeed = await api()
+      .get('/api/articles/feed')
+      .set(headers(reader));
+    expect(json<MultipleArticlesResponse>(finalFeed).articlesCount).toBe(0);
+    expect((await api().get('/api/profiles/missing')).status).toBe(404);
   });
 
   it('creates/lists comments and enforces delete ownership and article association', async () => {
@@ -398,67 +452,617 @@ describe('Conduit API with isolated SQLite', () => {
     const reader = await register();
     const outsider = await register();
     const article = await createArticle(author);
-    const response = await app.inject({
-      method: 'POST',
-      url: `/api/articles/${article.slug}/comments`,
-      headers: headers(reader),
-      payload: { comment: { body: 'A useful article' } },
-    });
-    expect(response.statusCode).toBe(200);
-    const comment = response.json<SingleCommentResponse>().comment;
-    const list = await app.inject(`/api/articles/${article.slug}/comments`);
-    expect(list.statusCode).toBe(200);
-    expect(list.json()).toMatchObject({
+    const response = await api()
+      .post(`/api/articles/${article.slug}/comments`)
+      .set(headers(reader))
+      .send({ comment: { body: 'A useful article' } });
+    expect(response.status).toBe(200);
+    const comment = json<SingleCommentResponse>(response).comment;
+    const list = await api().get(`/api/articles/${article.slug}/comments`);
+    expect(list.status).toBe(200);
+    expect(list.body).toMatchObject({
       comments: [{ id: comment.id, body: 'A useful article' }],
     });
-    const denied = await app.inject({
-      method: 'DELETE',
-      url: `/api/articles/${article.slug}/comments/${comment.id}`,
-      headers: headers(outsider),
-    });
-    expect(denied.statusCode).toBe(400);
-    const secondArticle = await app.inject({
-      method: 'POST',
-      url: '/api/articles',
-      headers: headers(author),
-      payload: {
+    const denied = await api()
+      .delete(`/api/articles/${article.slug}/comments/${comment.id}`)
+      .set(headers(outsider));
+    expect(denied.status).toBe(400);
+    const secondArticle = await api()
+      .post('/api/articles')
+      .set(headers(author))
+      .send({
         article: { ...articleInput, title: 'Another article', tagList: [] },
-      },
-    });
-    expect(secondArticle.statusCode).toBe(200);
-    const secondSlug = secondArticle.json<SingleArticleResponse>().article.slug;
-    const mismatch = await app.inject({
-      method: 'DELETE',
-      url: `/api/articles/${secondSlug}/comments/${comment.id}`,
-      headers: headers(author),
-    });
-    expect(mismatch.statusCode).toBe(400);
-    const invalid = await app.inject({
-      method: 'DELETE',
-      url: `/api/articles/${article.slug}/comments/not-a-number`,
-      headers: headers(author),
-    });
-    expect(invalid.statusCode).toBe(400);
-    const removed = await app.inject({
-      method: 'DELETE',
-      url: `/api/articles/${article.slug}/comments/${comment.id}`,
-      headers: headers(reader),
-    });
-    expect(removed.statusCode).toBe(200);
+      });
+    expect(secondArticle.status).toBe(200);
+    const secondSlug = json<SingleArticleResponse>(secondArticle).article.slug;
+    const mismatch = await api()
+      .delete(`/api/articles/${secondSlug}/comments/${comment.id}`)
+      .set(headers(author));
+    expect(mismatch.status).toBe(400);
+    const invalid = await api()
+      .delete(`/api/articles/${article.slug}/comments/not-a-number`)
+      .set(headers(author));
+    expect(invalid.status).toBe(400);
+    const removed = await api()
+      .delete(`/api/articles/${article.slug}/comments/${comment.id}`)
+      .set(headers(reader));
+    expect(removed.status).toBe(200);
     expect(
-      (await app.inject(`/api/articles/${article.slug}/comments`)).json(),
+      (await api().get(`/api/articles/${article.slug}/comments`)).body,
     ).toEqual({ comments: [] });
-    const own = await app.inject({
-      method: 'POST',
-      url: `/api/articles/${article.slug}/comments`,
-      headers: headers(reader),
-      payload: { comment: { body: 'Author can moderate' } },
+    const own = await api()
+      .post(`/api/articles/${article.slug}/comments`)
+      .set(headers(reader))
+      .send({ comment: { body: 'Author can moderate' } });
+    const moderated = await api()
+      .delete(
+        `/api/articles/${article.slug}/comments/${json<SingleCommentResponse>(own).comment.id}`,
+      )
+      .set(headers(author));
+    expect(moderated.status).toBe(200);
+  });
+
+  // These cases pin the HTTP behavior observed on the original platform so a
+  // platform change cannot silently alter status codes, routing or error
+  // shapes. Some expectations record pre-existing defects (500s) on purpose.
+  describe('HTTP platform compatibility', () => {
+    const MiB = 1048576;
+    const loginBody = (size: number) => {
+      const prefix =
+        '{"user":{"email":"nobody@example.test","password":"x","pad":"';
+      const suffix = '"}}';
+      return prefix + 'a'.repeat(size - prefix.length - suffix.length) + suffix;
+    };
+    const assetPath = (html: string, page: string, file: string) => {
+      const ref = [...html.matchAll(/(?:href|src)="([^"]+)"/g)]
+        .map((match) => match[1])
+        .find((value) => value.endsWith(file));
+      expect(ref).toBeDefined();
+      return new URL(ref as string, `http://localhost${page}`).pathname;
+    };
+
+    it('routes /articles/feed before /articles/:slug', async () => {
+      const author = await register();
+      const reader = await register();
+      const article = await createArticle(author, {
+        ...articleInput,
+        title: 'Feed',
+      });
+      expect(article.slug).toBe('feed');
+      expectErrorBody(await api().get('/api/articles/feed'), 401);
+      const feed = await api().get('/api/articles/feed').set(headers(reader));
+      expect(feed.status).toBe(200);
+      expect(feed.body).toEqual({ articles: [], articlesCount: 0 });
+      expectErrorBody(await api().get('/api/articles/Feed'), 404);
     });
-    const moderated = await app.inject({
-      method: 'DELETE',
-      url: `/api/articles/${article.slug}/comments/${own.json<SingleCommentResponse>().comment.id}`,
-      headers: headers(author),
+
+    it('accepts bodyless POST, PUT and DELETE with or without a JSON content type', async () => {
+      const author = await register();
+      const reader = await register();
+      const variants: Record<string, OutgoingHttpHeaders> = {
+        'no content type or length': {},
+        'content length 0': { 'content-length': '0' },
+        'JSON content type, content length 0': {
+          'content-type': 'application/json',
+          'content-length': '0',
+        },
+        'JSON content type, no content length': {
+          'content-type': 'application/json',
+        },
+      };
+      for (const [name, variant] of Object.entries(variants)) {
+        const article = await createArticle(author, {
+          ...articleInput,
+          title: `Bodyless ${name}`,
+        });
+        const auth = { ...variant, ...headers(reader) };
+        const favorite = await raw(
+          'POST',
+          `/api/articles/${article.slug}/favorite`,
+          auth,
+        );
+        expect([name, favorite.status]).toEqual([name, 200]);
+        expect(JSON.parse(favorite.text)).toMatchObject({
+          article: { favorited: true, favoritesCount: 1 },
+        });
+        const unfavorite = await raw(
+          'DELETE',
+          `/api/articles/${article.slug}/favorite`,
+          auth,
+        );
+        expect([name, unfavorite.status]).toEqual([name, 200]);
+        expect(JSON.parse(unfavorite.text)).toMatchObject({
+          article: { favorited: false, favoritesCount: 0 },
+        });
+        const follow = await raw(
+          'POST',
+          `/api/profiles/${author.username}/follow`,
+          auth,
+        );
+        expect([name, follow.status]).toEqual([name, 200]);
+        expect(JSON.parse(follow.text)).toMatchObject({
+          profile: { following: true },
+        });
+        const unfollow = await raw(
+          'DELETE',
+          `/api/profiles/${author.username}/follow`,
+          auth,
+        );
+        expect([name, unfollow.status]).toEqual([name, 200]);
+        expect(JSON.parse(unfollow.text)).toMatchObject({
+          profile: { following: false },
+        });
+        // Pre-existing: the handler expects a user object and fails without one.
+        expectRawError(await raw('PUT', '/api/user', auth), 500);
+        expectRawError(await raw('POST', '/api/users/login', variant), 401);
+        const removed = await raw('DELETE', `/api/articles/${article.slug}`, {
+          ...variant,
+          ...headers(author),
+        });
+        expect([name, removed.status]).toEqual([name, 200]);
+        expect((await api().get(`/api/articles/${article.slug}`)).status).toBe(
+          404,
+        );
+      }
     });
-    expect(moderated.statusCode).toBe(200);
+
+    it('rejects malformed JSON with 400 and passes JSON scalars to handlers', async () => {
+      const user = await register();
+      const send = (path: string, body: string) =>
+        api().post(path).set('Content-Type', 'application/json').send(body);
+      expectErrorBody(await send('/api/users/login', '{"user":'), 400);
+      expectErrorBody(await send('/api/users/login', 'not json'), 400);
+      expectErrorBody(await send('/api/users/login', '   '), 400);
+      expectErrorBody(await send('/api/nope', '{"user":'), 400);
+      expectErrorBody(
+        await api()
+          .delete('/api/articles/missing/favorite')
+          .set(headers(user))
+          .set('Content-Type', 'application/json')
+          .send('{x}'),
+        400,
+      );
+      for (const scalar of ['null', '123', 'true', '"text"', '[]']) {
+        expectErrorBody(await send('/api/users/login', scalar), 401);
+      }
+      for (const scalar of ['null', '[]']) {
+        expectErrorBody(await send('/api/users', scalar), 500);
+      }
+    });
+
+    it('returns 415 for unsupported content types and accepts JSON, text and flat forms', async () => {
+      const user = await register();
+      const credentials = JSON.stringify({
+        user: { email: user.email, password: 'wrong-password' },
+      });
+      for (const type of [
+        'text/xml',
+        'application/xml',
+        'text/html',
+        'multipart/form-data; boundary=x',
+        'application/vnd.api+json',
+        'application/json-patch+json',
+        'application/octet-stream',
+      ]) {
+        const response = await api()
+          .post('/api/users/login')
+          .set('Content-Type', type)
+          .send(credentials);
+        expect([type, response.status]).toEqual([type, 415]);
+        expectErrorBody(response, 415);
+      }
+      expectRawError(
+        await raw(
+          'POST',
+          '/api/users/login',
+          { 'content-length': String(credentials.length) },
+          credentials,
+        ),
+        415,
+      );
+      expectRawError(
+        await raw(
+          'POST',
+          '/api/users/login',
+          { 'content-type': '', 'content-length': '2' },
+          '{}',
+        ),
+        415,
+      );
+      expectRawError(
+        await raw('POST', '/api/users/login', {
+          'content-type': 'text/xml',
+          'content-length': '0',
+        }),
+        415,
+      );
+      expectRawError(
+        await raw('DELETE', '/api/articles/missing/favorite', {
+          ...headers(user),
+          'content-type': 'text/xml',
+        }),
+        415,
+      );
+      expectRawError(
+        await raw(
+          'DELETE',
+          '/api/articles/missing/favorite',
+          { 'content-length': '3' },
+          'abc',
+        ),
+        415,
+      );
+      // The content type is checked before authentication.
+      expectRawError(
+        await raw(
+          'DELETE',
+          '/api/articles/missing/favorite',
+          { 'content-type': 'text/xml', 'content-length': '3' },
+          '<a>',
+        ),
+        415,
+      );
+
+      for (const type of [
+        'application/json',
+        'application/json; charset=utf-8',
+        'application/json;charset=utf-8',
+        'Application/JSON',
+      ]) {
+        const response = await api()
+          .post('/api/users/login')
+          .set('Content-Type', type)
+          .send(credentials);
+        expect([type, response.status]).toEqual([type, 401]);
+      }
+      const form = `user[email]=${encodeURIComponent(user.email)}&user[password]=password123`;
+      const flatForm = await api()
+        .post('/api/users/login')
+        .set('Content-Type', 'application/x-www-form-urlencoded')
+        .send(form);
+      expectErrorBody(flatForm, 401);
+      expectErrorBody(
+        await api()
+          .post('/api/users')
+          .set('Content-Type', 'application/x-www-form-urlencoded')
+          .send(
+            'user[username]=form&user[email]=form@example.test&user[password]=password123',
+          ),
+        500,
+      );
+      expectErrorBody(
+        await api()
+          .post('/api/users/login')
+          .set('Content-Type', 'text/plain')
+          .send(credentials),
+        401,
+      );
+      expectErrorBody(
+        await api()
+          .post('/api/users')
+          .set('Content-Type', 'text/plain')
+          .send(
+            JSON.stringify({
+              user: {
+                username: 'text',
+                email: 'text@example.test',
+                password: 'password123',
+              },
+            }),
+          ),
+        500,
+      );
+      const textEmpty = await raw('POST', '/api/users/login', {
+        'content-type': 'text/plain',
+        'content-length': '0',
+      });
+      expectRawError(textEmpty, 401);
+
+      const getWithBody = await raw(
+        'GET',
+        '/api/tags',
+        { 'content-type': 'text/xml', 'content-length': '3' },
+        '<a>',
+      );
+      expect(getWithBody.status).toBe(200);
+      expectRawError(
+        await raw(
+          'POST',
+          '/api/nope',
+          { 'content-type': 'text/xml', 'content-length': '3' },
+          '<a>',
+        ),
+        404,
+        'Not Found',
+      );
+      expectRawError(
+        await raw(
+          'PATCH',
+          '/api/user',
+          {
+            ...headers(user),
+            'content-type': 'text/xml',
+            'content-length': '3',
+          },
+          '<a>',
+        ),
+        404,
+        'Not Found',
+      );
+    });
+
+    it('accepts bodies up to exactly 1 MiB and rejects larger ones with 413', async () => {
+      const exact = loginBody(MiB);
+      const over = loginBody(MiB + 1);
+      expect(Buffer.byteLength(exact)).toBe(MiB);
+      expect(Buffer.byteLength(over)).toBe(MiB + 1);
+      expectErrorBody(
+        await api()
+          .post('/api/users/login')
+          .set('Content-Type', 'application/json')
+          .send(exact),
+        401,
+      );
+      const chunked = {
+        'content-type': 'application/json; charset=utf-8',
+        'transfer-encoding': 'chunked',
+      };
+      expectRawError(
+        await raw('POST', '/api/users/login', chunked, exact, {
+          holdLastByte: true,
+        }),
+        401,
+      );
+      expectRawError(
+        await raw('POST', '/api/users/login', chunked, over, {
+          holdLastByte: true,
+        }),
+        413,
+      );
+      expectRawError(
+        await raw('POST', '/api/nope', chunked, over, { holdLastByte: true }),
+        413,
+      );
+      for (const type of ['text/plain', 'application/x-www-form-urlencoded']) {
+        const response = await raw(
+          'POST',
+          '/api/users/login',
+          { 'content-type': type, 'transfer-encoding': 'chunked' },
+          'a='.padEnd(MiB + 1, 'a'),
+          { holdLastByte: true },
+        );
+        expect([type, response.status]).toEqual([type, 413]);
+        expectRawError(response, 413);
+      }
+    });
+
+    it('applies CORS to simple, preflight and error responses', async () => {
+      const origin = 'https://example.test';
+      const simple = await api().get('/api/tags').set('Origin', origin);
+      expect(simple.status).toBe(200);
+      expect(simple.headers['access-control-allow-origin']).toBe('*');
+      expect(simple.headers.vary).toBeUndefined();
+      const preflight = await api()
+        .options('/api/articles')
+        .set('Origin', origin)
+        .set('Access-Control-Request-Method', 'POST')
+        .set('Access-Control-Request-Headers', 'authorization,content-type');
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers['access-control-allow-origin']).toBe('*');
+      expect(preflight.headers['access-control-allow-headers']).toBe(
+        'authorization,content-type',
+      );
+      expect(preflight.headers.vary).toBe('Access-Control-Request-Headers');
+      expect(preflight.text).toBe('');
+      const unknownRoute = await api()
+        .options('/api/nope')
+        .set('Origin', origin)
+        .set('Access-Control-Request-Method', 'GET');
+      expect(unknownRoute.status).toBe(204);
+      expect(unknownRoute.headers['access-control-allow-origin']).toBe('*');
+      for (const preflightHeaders of [
+        {},
+        { Origin: origin },
+        { 'Access-Control-Request-Method': 'GET' },
+      ]) {
+        const invalid = await api().options('/api/tags').set(preflightHeaders);
+        expect(invalid.status).toBe(400);
+        expect(invalid.headers['content-type']).toMatch(/^text\/plain/);
+        expect(invalid.text).toBe('Invalid Preflight Request');
+        expect(invalid.headers['access-control-allow-origin']).toBe('*');
+      }
+      const unauthorized = await api().get('/api/user').set('Origin', origin);
+      expectErrorBody(unauthorized, 401);
+      expect(unauthorized.headers['access-control-allow-origin']).toBe('*');
+    });
+
+    it('returns 404 for unknown routes and unsupported methods without Allow', async () => {
+      for (const [method, path] of [
+        ['GET', '/api/nope'],
+        ['POST', '/api/nope'],
+        ['GET', '/'],
+        ['PATCH', '/api/tags'],
+        ['POST', '/api/tags'],
+        ['DELETE', '/api/tags'],
+      ] as const) {
+        const response = await raw(method, path);
+        expect([method, path, response.status]).toEqual([method, path, 404]);
+        expect(response.headers.allow).toBeUndefined();
+        expectRawError(response, 404, 'Not Found');
+      }
+    });
+
+    it('matches paths case-sensitively and strictly', async () => {
+      const user = await register();
+      const article = await createArticle(user);
+      for (const path of [
+        '/API/tags',
+        '/api/Tags',
+        '/api/tags/',
+        '/api//tags',
+        '/api/articles/feed/',
+        `/api/articles/${article.slug}/`,
+        `/api/profiles/${user.username}/`,
+        '/api/user/',
+        '/api-json/',
+        '/API-JSON',
+      ]) {
+        const response = await api().get(path).set(headers(user));
+        expect([path, response.status]).toEqual([path, 404]);
+        expectErrorBody(response, 404, 'Not Found');
+      }
+      expect((await api().get('/api/articles/')).status).toBe(404);
+      const head = await raw('HEAD', '/api/tags');
+      expect(head.status).toBe(200);
+      expect(head.headers['content-type']).toMatch(/^application\/json/);
+      expect(head.text).toBe('');
+    });
+
+    it('parses query strings without nesting and keeps repeated keys', async () => {
+      const author = await register();
+      await createArticle(author);
+      await createArticle(author, {
+        ...articleInput,
+        title: 'Untagged',
+        tagList: [],
+      });
+      const count = async (query: string) => {
+        const response = await api().get(`/api/articles?${query}`);
+        expect([query, response.status]).toEqual([query, 200]);
+        return json<MultipleArticlesResponse>(response).articlesCount;
+      };
+      expect(await count('tag=agents')).toBe(1);
+      expect(await count('tag=%61gents')).toBe(1);
+      expect(await count('tag[]=agents')).toBe(2);
+      expect(await count('tag[0]=agents')).toBe(2);
+      expect(await count('author[name]=nobody')).toBe(2);
+      const page = await api().get('/api/articles?limit=1&offset=1');
+      expect(json<MultipleArticlesResponse>(page)).toMatchObject({
+        articlesCount: 2,
+        articles: [expect.anything()],
+      });
+      // Pre-existing: repeated keys arrive as arrays, which the service rejects.
+      expectErrorBody(
+        await api().get('/api/articles?tag=agents&tag=testing'),
+        500,
+      );
+      expectErrorBody(await api().get('/api/articles?limit=1&limit=2'), 500);
+      const bracketQuery = await api().post(
+        `/api/users/login?user[email]=${encodeURIComponent(author.email)}&user[password]=password123`,
+      );
+      expectErrorBody(bracketQuery, 401);
+    });
+
+    it('keeps error response shapes and authentication schemes', async () => {
+      const user = await register();
+      const unauthorized = await api().get('/api/user');
+      expect(unauthorized.status).toBe(401);
+      expect(unauthorized.body).toEqual({
+        message: 'Unauthorized',
+        statusCode: 401,
+      });
+      expectErrorBody(
+        await api()
+          .get('/api/user')
+          .set({ authorization: `Bearer ${user.token}` }),
+        401,
+      );
+      expect(
+        (
+          await api()
+            .get('/api/user')
+            .set({ authorization: `token ${user.token}` })
+        ).status,
+      ).toBe(200);
+      expectErrorBody(await api().get('/api/articles/missing'), 404);
+      expectErrorBody(await api().get('/api/profiles/missing'), 404);
+      expectErrorBody(
+        await api()
+          .delete('/api/articles/missing/comments/not-a-number')
+          .set(headers(user)),
+        400,
+        'Bad Request',
+      );
+      expectErrorBody(
+        await api()
+          .post(`/api/profiles/${user.username}/follow`)
+          .set(headers(user)),
+        400,
+        'Bad Request',
+      );
+      const failure = await api().get('/api/articles?limit=abc');
+      expectErrorBody(failure, 500);
+      expect(failure.body).toMatchObject({ message: 'Internal server error' });
+    });
+
+    it('sends only the expected headers on JSON responses', async () => {
+      const response = await api().get('/api/tags');
+      expect(response.status).toBe(200);
+      expect(response.headers['content-type']).toBe(
+        'application/json; charset=utf-8',
+      );
+      expect(
+        Object.keys(response.headers)
+          .filter(
+            (name) => !['connection', 'keep-alive', 'date'].includes(name),
+          )
+          .sort(),
+      ).toEqual([
+        'access-control-allow-origin',
+        'content-length',
+        'content-type',
+      ]);
+      const conditional = await api()
+        .get('/api/tags')
+        .set('If-None-Match', '*');
+      expect(conditional.status).toBe(200);
+      expect(conditional.body).toEqual({ tags: [] });
+    });
+
+    it('serves Swagger UI with its assets and the OpenAPI documents', async () => {
+      for (const page of ['/api', '/api/']) {
+        const ui = await raw('GET', page);
+        expect([page, ui.status]).toEqual([page, 200]);
+        expect(ui.headers['content-type']).toMatch(/^text\/html/);
+        expect(ui.text).toContain('<div id="swagger-ui"></div>');
+        for (const [file, type] of [
+          ['swagger-ui.css', /^text\/css/],
+          ['swagger-ui-bundle.js', /javascript/],
+          ['swagger-ui-standalone-preset.js', /javascript/],
+          ['swagger-ui-init.js', /javascript/],
+        ] as const) {
+          const path = assetPath(ui.text, page, file);
+          expect(path).toBe(`/api/${file}`);
+          const asset = await raw('GET', path);
+          expect([path, asset.status]).toEqual([path, 200]);
+          expect(asset.headers['content-type']).toMatch(type);
+          expect(asset.text.length).toBeGreaterThan(1000);
+        }
+      }
+      const init = await raw('GET', '/api/swagger-ui-init.js');
+      expect(init.text).toContain('"openapi": "3.0.0"');
+      const schema = await api().get('/api-json');
+      expect(schema.status).toBe(200);
+      expect(schema.headers['content-type']).toMatch(/^application\/json/);
+      const document = json<{
+        openapi: string;
+        paths: Record<string, unknown>;
+        components: { securitySchemes: Record<string, unknown> };
+      }>(schema);
+      expect(document.openapi).toMatch(/^3\./);
+      expect(document.paths).toHaveProperty(['/articles/feed']);
+      expect(document.paths).toHaveProperty(['/articles/{slug}']);
+      expect(document.components.securitySchemes.bearer).toEqual({
+        type: 'apiKey',
+        in: 'header',
+        name: 'Authorization',
+        description: 'Token <JWT>',
+      });
+      const yaml = await raw('GET', '/api-yaml');
+      expect(yaml.status).toBe(200);
+      expect(yaml.headers['content-type']).toMatch(/yaml/);
+      expect(yaml.text).toMatch(/^openapi: 3\./);
+      expectErrorBody(await api().get('/api/nope.css'), 404, 'Not Found');
+    });
   });
 });
