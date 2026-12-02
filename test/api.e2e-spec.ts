@@ -672,6 +672,93 @@ describe('Conduit API with isolated SQLite', () => {
       );
     });
 
+    it('requires a body when a JSON content type other than bare application/json is sent', async () => {
+      const user = await register();
+      const cases: [string, string, OutgoingHttpHeaders][] = [
+        [
+          'POST',
+          '/api/users/login',
+          { 'content-type': 'application/json; charset=utf-8' },
+        ],
+        [
+          'POST',
+          '/api/users/login',
+          {
+            'content-type': 'application/json; charset=utf-8',
+            'content-length': '0',
+          },
+        ],
+        [
+          'POST',
+          '/api/users/login',
+          { 'content-type': 'Application/JSON', 'content-length': '0' },
+        ],
+        [
+          'PUT',
+          '/api/user',
+          {
+            ...headers(user),
+            'content-type': 'application/json; charset=utf-8',
+            'content-length': '0',
+          },
+        ],
+        [
+          'DELETE',
+          '/api/articles/missing',
+          {
+            'content-type': 'application/json; charset=utf-8',
+            'content-length': '0',
+          },
+        ],
+      ];
+      for (const [method, path, requestHeaders] of cases) {
+        const label = `${method} ${JSON.stringify(requestHeaders['content-type'])}`;
+        const response = await raw(method, path, requestHeaders);
+        expect([label, response.status]).toEqual([label, 400]);
+        expectRawError(response, 400);
+      }
+    });
+
+    it('decodes bodies as UTF-8 whatever charset is declared', async () => {
+      const login = (contentType: string, payload: string | Buffer) =>
+        raw(
+          'POST',
+          '/api/users/login',
+          {
+            'content-type': contentType,
+            'content-length': String(Buffer.byteLength(payload)),
+          },
+          payload,
+        );
+      for (const contentType of [
+        'application/json; charset=latin1',
+        'application/json; charset=utf-16',
+        'application/json; charset=unknown',
+      ]) {
+        const response = await login(contentType, '{}');
+        expect([contentType, response.status]).toEqual([contentType, 401]);
+      }
+      for (const contentType of [
+        'text/plain; charset=utf-16',
+        'text/plain; charset=unknown',
+        'application/x-www-form-urlencoded; charset=latin1',
+        'application/x-www-form-urlencoded; charset=unknown',
+      ]) {
+        const response = await login(contentType, 'a=1');
+        expect([contentType, response.status]).toEqual([contentType, 401]);
+      }
+      expectRawError(await login('application/json', '\ufeff{}'), 401);
+      const manyFields = Array.from({ length: 1500 }, (_, i) => `k${i}=1`);
+      expectRawError(
+        await login('application/x-www-form-urlencoded', manyFields.join('&')),
+        401,
+      );
+      // Invalid UTF-8 in a plain-text body no longer matches its byte length.
+      expectRawError(
+        await login('text/plain', Buffer.from([0x61, 0xff, 0x62])),
+        400,
+      );
+    });
     it('returns 415 for unsupported content types and accepts JSON, text and flat forms', async () => {
       const user = await register();
       const credentials = JSON.stringify({
@@ -887,6 +974,17 @@ describe('Conduit API with isolated SQLite', () => {
       }
     });
 
+    it('answers 413 for a declared Content-Length over 1 MiB without reading the body', async () => {
+      expectRawError(
+        await raw(
+          'POST',
+          '/api/users/login',
+          { 'content-type': 'application/json', 'content-length': '2000000' },
+          '{}',
+        ),
+        413,
+      );
+    });
     it('applies CORS to simple, preflight and error responses', async () => {
       const origin = 'https://example.test';
       const simple = await api().get('/api/tags').set('Origin', origin);
