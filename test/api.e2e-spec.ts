@@ -849,6 +849,9 @@ describe('Conduit API with isolated SQLite', () => {
         .set('Access-Control-Request-Headers', 'authorization,content-type');
       expect(preflight.status).toBe(204);
       expect(preflight.headers['access-control-allow-origin']).toBe('*');
+      expect(preflight.headers['access-control-allow-methods']).toBe(
+        'GET,HEAD,POST',
+      );
       expect(preflight.headers['access-control-allow-headers']).toBe(
         'authorization,content-type',
       );
@@ -860,6 +863,9 @@ describe('Conduit API with isolated SQLite', () => {
         .set('Access-Control-Request-Method', 'GET');
       expect(unknownRoute.status).toBe(204);
       expect(unknownRoute.headers['access-control-allow-origin']).toBe('*');
+      expect(unknownRoute.headers['access-control-allow-methods']).toBe(
+        'GET,HEAD,POST',
+      );
       for (const preflightHeaders of [
         {},
         { Origin: origin },
