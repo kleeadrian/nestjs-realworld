@@ -9,6 +9,7 @@ import {
 import { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import * as request from 'supertest';
 import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { JwtService } from '@nestjs/jwt';
@@ -53,7 +54,7 @@ describe('Conduit API with isolated SQLite', () => {
     method: string,
     path: string,
     requestHeaders: OutgoingHttpHeaders = {},
-    payload?: string,
+    payload?: string | Buffer,
     { holdLastByte = false } = {},
   ): Promise<RawResponse> {
     const { port } = server.address() as AddressInfo;
@@ -628,6 +629,47 @@ describe('Conduit API with isolated SQLite', () => {
       for (const scalar of ['null', '[]']) {
         expectErrorBody(await send('/api/users', scalar), 500);
       }
+      for (const poisoned of [
+        '{"__proto__":{"admin":true}}',
+        '{"user":{"__proto__":{"admin":true}}}',
+        '{"constructor":{"prototype":{"admin":true}}}',
+      ]) {
+        const response = await send('/api/users/login', poisoned);
+        expect([poisoned, response.status]).toEqual([poisoned, 400]);
+        expectErrorBody(response, 400);
+      }
+      expectErrorBody(
+        await send('/api/users/login', '{"constructor":{"admin":true}}'),
+        401,
+      );
+      // Request Content-Encoding is not decoded: compressed bytes are not JSON.
+      const compressed = gzipSync(JSON.stringify({ user: {} }));
+      expectRawError(
+        await raw(
+          'POST',
+          '/api/users/login',
+          {
+            'content-type': 'application/json',
+            'content-encoding': 'gzip',
+            'content-length': String(compressed.length),
+          },
+          compressed,
+        ),
+        400,
+      );
+      expectRawError(
+        await raw(
+          'POST',
+          '/api/users/login',
+          {
+            'content-type': 'application/json',
+            'content-encoding': 'unknown',
+            'content-length': '2',
+          },
+          '{}',
+        ),
+        401,
+      );
     });
 
     it('returns 415 for unsupported content types and accepts JSON, text and flat forms', async () => {
@@ -765,6 +807,15 @@ describe('Conduit API with isolated SQLite', () => {
         '<a>',
       );
       expect(getWithBody.status).toBe(200);
+      for (const method of ['GET', 'HEAD']) {
+        const ignored = await raw(
+          method,
+          '/api/tags',
+          { 'content-type': 'application/json', 'content-length': '3' },
+          '{x}',
+        );
+        expect([method, ignored.status]).toEqual([method, 200]);
+      }
       expectRawError(
         await raw(
           'POST',
