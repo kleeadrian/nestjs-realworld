@@ -1,37 +1,51 @@
 import { NestApplicationOptions, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import {
-  FastifyAdapter,
-  NestFastifyApplication,
-} from '@nestjs/platform-fastify';
+  ExpressAdapter,
+  NestExpressApplication,
+} from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import * as express from 'express';
 import { AppModule } from './app.module';
 import { EntityNotFoundFilter } from './filters/entity-not-found.filter';
+import { readBody, sendBodyError } from './http/body.middleware';
+import { SupportedContentTypeGuard } from './http/supported-content-type.guard';
+import {
+  disableConditionalResponses,
+  rejectInvalidPreflight,
+} from './http/http-compat.middleware';
+
+const BODY_LIMIT_BYTES = 1024 * 1024;
 
 export async function createApp(options: NestApplicationOptions = {}) {
-  const adapter = new FastifyAdapter();
-  adapter.getInstance().addHook('onRequest', (request, _reply, done) => {
-    const contentLength = request.headers['content-length'];
-    if (
-      request.headers['content-type'] === 'application/json' &&
-      (!contentLength || contentLength === '0')
-    ) {
-      delete request.headers['content-type'];
-    }
-    done();
-  });
+  // Express builds its router, with the routing options below, the first time
+  // middleware is added. ExpressAdapter adds middleware in its constructor, so
+  // these settings must be applied to the instance before it is wrapped.
+  const instance = express()
+    .disable('x-powered-by')
+    .disable('etag')
+    .enable('case sensitive routing')
+    .enable('strict routing')
+    .set('query parser', 'simple');
 
-  const app = await NestFactory.create<NestFastifyApplication>(
+  const app = await NestFactory.create<NestExpressApplication>(
     AppModule,
-    adapter,
+    new ExpressAdapter(instance),
     {
-      cors: true,
       abortOnError: false,
+      bodyParser: false,
       ...options,
     },
   );
 
   app
+    .use(disableConditionalResponses)
+    .use(rejectInvalidPreflight)
+    .enableCors({ methods: 'GET,HEAD,POST' });
+  app.use(readBody(BODY_LIMIT_BYTES)).use(sendBodyError);
+
+  app
+    .useGlobalGuards(new SupportedContentTypeGuard())
     .useGlobalPipes(new ValidationPipe({ transform: true }))
     .setGlobalPrefix('api')
     .useGlobalFilters(new EntityNotFoundFilter());

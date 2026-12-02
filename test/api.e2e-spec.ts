@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import * as request from 'supertest';
-import { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { UserResponse } from '../src/user/dto/current-user.dto';
@@ -29,7 +29,7 @@ type RawResponse = {
 };
 
 describe('Conduit API with isolated SQLite', () => {
-  let app: NestFastifyApplication;
+  let app: NestExpressApplication;
   let server: Server;
   let prisma: PrismaService;
   let directory: string;
@@ -170,7 +170,6 @@ describe('Conduit API with isolated SQLite', () => {
     const { createApp } = await import('../src/app');
     app = await createApp({ logger: false });
     await app.init();
-    await app.getHttpAdapter().getInstance().ready();
     prisma = app.get(PrismaService);
     server = app.getHttpServer() as Server;
     await new Promise<void>((resolve) =>
@@ -985,6 +984,27 @@ describe('Conduit API with isolated SQLite', () => {
         413,
       );
     });
+
+    // Approved behavior change: Fastify answered 415 because the bare
+    // application/json Content-Type of a chunked request was discarded.
+    it('accepts chunked JSON bodies with a bare application/json content type', async () => {
+      const username = `chunked${randomBytes(4).toString('hex')}`;
+      const response = await raw(
+        'POST',
+        '/api/users',
+        { 'content-type': 'application/json', 'transfer-encoding': 'chunked' },
+        JSON.stringify({
+          user: {
+            username,
+            email: `${username}@example.test`,
+            password: 'password123',
+          },
+        }),
+      );
+      expect(response.status).toBe(200);
+      expect(JSON.parse(response.text)).toMatchObject({ user: { username } });
+    });
+
     it('applies CORS to simple, preflight and error responses', async () => {
       const origin = 'https://example.test';
       const simple = await api().get('/api/tags').set('Origin', origin);

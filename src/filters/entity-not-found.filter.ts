@@ -1,6 +1,6 @@
 import { ExceptionFilter, Catch, ArgumentsHost } from '@nestjs/common';
 import { Prisma } from '../generated/prisma/client';
-import { FastifyReply } from 'fastify';
+import { Response } from 'express';
 
 @Catch(Prisma.PrismaClientKnownRequestError)
 export class EntityNotFoundFilter implements ExceptionFilter {
@@ -10,9 +10,9 @@ export class EntityNotFoundFilter implements ExceptionFilter {
     }
 
     const ctx = host.switchToHttp();
-    const response = ctx.getResponse<FastifyReply>();
+    const response = ctx.getResponse<Response>();
 
-    response.status(404).send({
+    response.status(404).json({
       statusCode: 404,
       message: exception.message,
     });
