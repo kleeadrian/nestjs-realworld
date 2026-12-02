@@ -1,3 +1,4 @@
+import { AuthenticatedRequest } from '../auth/authenticated-request';
 import { Body, Controller, Get, Put, Request, UseGuards } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -29,7 +30,7 @@ export class UserController {
   })
   @Get()
   @ApiResponse({ type: UserResponse })
-  async current(@Request() req): Promise<UserResponse> {
+  async current(@Request() req: AuthenticatedRequest): Promise<UserResponse> {
     return {
       user: await this.authService.getUserWithToken(req.user),
     };
@@ -49,7 +50,7 @@ export class UserController {
   @UseGuards(JwtAuthGuard)
   async update(
     @Body() command: UpdateUserRequest,
-    @Request() req,
+    @Request() req: AuthenticatedRequest,
   ): Promise<UserResponse> {
     return {
       user: await this.authService.getUserWithToken(

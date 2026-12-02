@@ -3,16 +3,16 @@ import { FollowerUser, User } from '../../generated/prisma/client';
 
 export class ProfileDTO {
   @ApiProperty()
-  username: string;
+  username!: string;
 
   @ApiProperty()
-  bio: string | null;
+  bio!: string | null;
 
   @ApiProperty()
-  image: string | null;
+  image!: string | null;
 
   @ApiProperty()
-  following: boolean;
+  following!: boolean;
 
   static map(
     user: User & {
@@ -33,5 +33,5 @@ export class ProfileDTO {
 
 export class ProfileResponse {
   @ApiProperty()
-  profile: ProfileDTO;
+  profile!: ProfileDTO;
 }

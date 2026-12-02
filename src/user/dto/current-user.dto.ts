@@ -3,19 +3,19 @@ import { User } from '../../generated/prisma/client';
 
 export class UserDTO {
   @ApiProperty()
-  email: string;
+  email!: string;
 
   @ApiProperty()
-  username: string;
+  username!: string;
 
   @ApiProperty()
-  bio: string;
+  bio!: string;
 
   @ApiProperty()
-  image: string;
+  image!: string;
 
   @ApiProperty()
-  token: string;
+  token!: string;
 
   static map(user: User, token: string) {
     const dto = new UserDTO();
@@ -30,5 +30,5 @@ export class UserDTO {
 
 export class UserResponse {
   @ApiProperty()
-  user: UserDTO;
+  user!: UserDTO;
 }

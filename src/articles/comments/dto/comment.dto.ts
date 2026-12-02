@@ -4,19 +4,19 @@ import { ProfileDTO } from '../../../profiles/dto/profile.dto';
 
 export class CommentDTO {
   @ApiProperty()
-  id: number;
+  id!: number;
 
   @ApiProperty()
-  body: string;
+  body!: string;
 
   @ApiProperty()
-  createdAt: Date;
+  createdAt!: Date;
 
   @ApiProperty()
-  updatedAt: Date;
+  updatedAt!: Date;
 
   @ApiProperty()
-  author: ProfileDTO;
+  author!: ProfileDTO;
 
   static map(
     comment: Comment & {
@@ -38,10 +38,10 @@ export class CommentDTO {
 
 export class SingleCommentResponse {
   @ApiProperty()
-  comment: CommentDTO;
+  comment!: CommentDTO;
 }
 
 export class MultipleCommentsResponse {
   @ApiProperty({ type: [CommentDTO] })
-  comments: CommentDTO[];
+  comments!: CommentDTO[];
 }

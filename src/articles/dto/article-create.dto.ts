@@ -4,15 +4,15 @@ import { IsNotEmpty } from 'class-validator';
 export class NewArticleDTO {
   @ApiProperty()
   @IsNotEmpty()
-  title: string;
+  title!: string;
 
   @ApiProperty()
   @IsNotEmpty()
-  description: string;
+  description!: string;
 
   @ApiProperty()
   @IsNotEmpty()
-  body: string;
+  body!: string;
 
   @ApiPropertyOptional()
   tagList: string[] = [];
@@ -20,5 +20,5 @@ export class NewArticleDTO {
 
 export class NewArticleRequest {
   @ApiProperty()
-  article: NewArticleDTO;
+  article!: NewArticleDTO;
 }

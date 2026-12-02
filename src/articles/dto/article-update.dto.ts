@@ -20,5 +20,5 @@ export class UpdateArticleDTO {
 
 export class UpdateArticleRequest {
   @ApiProperty()
-  article: UpdateArticleDTO;
+  article!: UpdateArticleDTO;
 }

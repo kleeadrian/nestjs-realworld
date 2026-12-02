@@ -11,34 +11,34 @@ import {
 
 export class ArticleDTO {
   @ApiProperty()
-  title: string;
+  title!: string;
 
   @ApiProperty()
-  slug: string;
+  slug!: string;
 
   @ApiProperty()
-  description: string;
+  description!: string;
 
   @ApiProperty()
-  body: string;
+  body!: string;
 
   @ApiProperty()
-  createdAt: Date;
+  createdAt!: Date;
 
   @ApiProperty()
-  updatedAt: Date;
+  updatedAt!: Date;
 
   @ApiProperty()
   tagList: string[] = [];
 
   @ApiProperty()
-  author: ProfileDTO;
+  author!: ProfileDTO;
 
   @ApiProperty()
-  favorited: boolean;
+  favorited!: boolean;
 
   @ApiProperty()
-  favoritesCount: number;
+  favoritesCount!: number;
 
   static map(
     article: Article & {
@@ -73,13 +73,13 @@ export class ArticleDTO {
 
 export class SingleArticleResponse {
   @ApiProperty()
-  article: ArticleDTO;
+  article!: ArticleDTO;
 }
 
 export class MultipleArticlesResponse {
   @ApiProperty({ type: [ArticleDTO] })
-  articles: ArticleDTO[];
+  articles!: ArticleDTO[];
 
   @ApiProperty()
-  articlesCount: number;
+  articlesCount!: number;
 }

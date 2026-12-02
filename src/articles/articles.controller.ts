@@ -1,4 +1,8 @@
 import {
+  AuthenticatedRequest,
+  GuestRequest,
+} from '../auth/authenticated-request';
+import {
   Body,
   Controller,
   Delete,
@@ -47,7 +51,7 @@ export class ArticlesController {
   @ApiResponse({ type: MultipleArticlesResponse })
   async list(
     @Query() query: ArticlesListQuery,
-    @Request() req,
+    @Request() req: GuestRequest,
   ): Promise<MultipleArticlesResponse> {
     const [items, count] = await this.articlesService.list(query, req.user);
     return { articles: items, articlesCount: count };
@@ -66,7 +70,7 @@ export class ArticlesController {
   @ApiResponse({ type: MultipleArticlesResponse })
   async feed(
     @Query() query: PagedQuery,
-    @Request() req,
+    @Request() req: AuthenticatedRequest,
   ): Promise<MultipleArticlesResponse> {
     const [items, count] = await this.articlesService.feed(query, req.user);
     return { articles: items, articlesCount: count };
@@ -84,7 +88,7 @@ export class ArticlesController {
   @ApiResponse({ type: SingleArticleResponse })
   async get(
     @Param('slug') slug: string,
-    @Request() req,
+    @Request() req: GuestRequest,
   ): Promise<SingleArticleResponse> {
     return { article: await this.articlesService.get(slug, req.user) };
   }
@@ -103,7 +107,7 @@ export class ArticlesController {
   @ApiResponse({ type: SingleArticleResponse })
   async create(
     @Body() command: NewArticleRequest,
-    @Request() req,
+    @Request() req: AuthenticatedRequest,
   ): Promise<SingleArticleResponse> {
     return {
       article: await this.articlesService.create(command.article, req.user),
@@ -128,7 +132,7 @@ export class ArticlesController {
   async update(
     @Param('slug') slug: string,
     @Body() command: UpdateArticleRequest,
-    @Request() req,
+    @Request() req: AuthenticatedRequest,
   ): Promise<SingleArticleResponse> {
     return {
       article: await this.articlesService.update(
@@ -149,7 +153,10 @@ export class ArticlesController {
   })
   @Delete(':slug')
   @ApiParam({ name: 'slug', description: 'Slug of the article to delete' })
-  async delete(@Param('slug') slug: string, @Request() req) {
+  async delete(
+    @Param('slug') slug: string,
+    @Request() req: AuthenticatedRequest,
+  ) {
     return { article: await this.articlesService.delete(slug, req.user) };
   }
 
@@ -170,7 +177,7 @@ export class ArticlesController {
   @ApiResponse({ type: SingleArticleResponse })
   async favorite(
     @Param('slug') slug: string,
-    @Request() req,
+    @Request() req: AuthenticatedRequest,
   ): Promise<SingleArticleResponse> {
     return {
       article: await this.articlesService.favorite(slug, true, req.user),
@@ -193,7 +200,7 @@ export class ArticlesController {
   @ApiResponse({ type: SingleArticleResponse })
   async unfavorite(
     @Param('slug') slug: string,
-    @Request() req,
+    @Request() req: AuthenticatedRequest,
   ): Promise<SingleArticleResponse> {
     return {
       article: await this.articlesService.favorite(slug, false, req.user),

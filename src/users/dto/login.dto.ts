@@ -2,13 +2,13 @@ import { ApiProperty } from '@nestjs/swagger';
 
 export class LoginUserDTO {
   @ApiProperty()
-  email: string;
+  email!: string;
 
   @ApiProperty()
-  password: string;
+  password!: string;
 }
 
 export class LoginUserRequest {
   @ApiProperty()
-  user: LoginUserDTO;
+  user!: LoginUserDTO;
 }
